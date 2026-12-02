@@ -51,7 +51,33 @@ public struct AppleSpeechTranscriptionEngine: TranscriptionEngine {
         self.preferOnDevice = preferOnDevice
     }
 
+    /// Returns `true` only when `mediaURL` is readable and contains at least one enabled,
+    /// positive-duration audio track. Prevents `SFSpeechURLRecognitionRequest` from raising an
+    /// uncaught Objective-C `NSInvalidArgumentException` (`[audioTracks count] >= 1`) on muted clips.
+    public static func hasReadableAudioTrack(in mediaURL: URL) async -> Bool {
+        guard FileManager.default.fileExists(atPath: mediaURL.path) else { return false }
+        let asset = AVURLAsset(url: mediaURL)
+        guard let isReadable = try? await asset.load(.isReadable), isReadable else { return false }
+        guard let audioTracks = try? await asset.loadTracks(withMediaType: .audio), !audioTracks.isEmpty else {
+            return false
+        }
+        for track in audioTracks {
+            let isEnabled = (try? await track.load(.isEnabled)) ?? true
+            let timeRange = (try? await track.load(.timeRange)) ?? .zero
+            if isEnabled && CMTimeCompare(timeRange.duration, .zero) > 0 {
+                return true
+            }
+        }
+        return false
+    }
+
     public func transcribe(mediaURL: URL, locale: Locale = Locale(identifier: "en-US")) async throws -> TranscriptionResult {
+        // Video clips without an enabled audio track (e.g. muted reels, screen captures, B-roll)
+        // must never be handed to SFSpeechURLRecognitionRequest, which asserts `[audioTracks count] >= 1`.
+        guard await Self.hasReadableAudioTrack(in: mediaURL) else {
+            return TranscriptionResult(words: [], silences: [], engineName: engineName)
+        }
+
         #if os(macOS)
         guard Bundle.main.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") != nil else {
             throw TranscriptionError.failed("App bundle Info.plist is missing NSSpeechRecognitionUsageDescription. Launch via ./scripts/run-mac.sh to enable on-device transcription.")
@@ -73,24 +99,43 @@ public struct AppleSpeechTranscriptionEngine: TranscriptionEngine {
 
         async let silencesTask = (try? await VADSilenceDetector.detectSilences(in: mediaURL)) ?? []
 
+        let rawWords: [TranscriptWord]
+        if preferOnDevice && recognizer.supportsOnDeviceRecognition {
+            do {
+                rawWords = try await recognize(url: mediaURL, with: recognizer, requireOnDevice: true)
+            } catch {
+                // Fall back to standard Apple Speech if offline assets aren't downloaded yet.
+                rawWords = try await recognize(url: mediaURL, with: recognizer, requireOnDevice: false)
+            }
+        } else {
+            rawWords = try await recognize(url: mediaURL, with: recognizer, requireOnDevice: false)
+        }
+
+        let annotated = TranscriptAnalyzer.annotate(rawWords)
+        let silences = await silencesTask
+        return TranscriptionResult(words: annotated, silences: silences, engineName: engineName)
+    }
+
+    private func recognize(
+        url mediaURL: URL,
+        with recognizer: SFSpeechRecognizer,
+        requireOnDevice: Bool
+    ) async throws -> [TranscriptWord] {
         let request = SFSpeechURLRecognitionRequest(url: mediaURL)
         request.shouldReportPartialResults = false
         request.addsPunctuation = true
-        if preferOnDevice && recognizer.supportsOnDeviceRecognition {
-            request.requiresOnDeviceRecognition = true
-        }
+        request.requiresOnDeviceRecognition = requireOnDevice
 
-        let rawWords: [TranscriptWord] = try await withCheckedThrowingContinuation { continuation in
-            var resumed = false
+        return try await withCheckedThrowingContinuation { continuation in
+            let gate = OnceGate()
             recognizer.recognitionTask(with: request) { result, error in
-                guard !resumed else { return }
                 if let error {
-                    resumed = true
+                    guard gate.claim() else { return }
                     continuation.resume(throwing: TranscriptionError.failed(error.localizedDescription))
                     return
                 }
                 guard let result, result.isFinal else { return }
-                resumed = true
+                guard gate.claim() else { return }
                 let words = result.bestTranscription.segments.enumerated().map { idx, seg in
                     let startMs = Int((seg.timestamp * 1000.0).rounded())
                     let durationMs = max(60, Int((seg.duration * 1000.0).rounded()))
@@ -105,9 +150,18 @@ public struct AppleSpeechTranscriptionEngine: TranscriptionEngine {
                 continuation.resume(returning: words)
             }
         }
+    }
+}
 
-        let annotated = TranscriptAnalyzer.annotate(rawWords)
-        let silences = await silencesTask
-        return TranscriptionResult(words: annotated, silences: silences, engineName: engineName)
+private final class OnceGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if claimed { return false }
+        claimed = true
+        return true
     }
 }

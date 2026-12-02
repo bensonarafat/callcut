@@ -79,6 +79,9 @@ public struct CompiledTimeline: Sendable, Equatable {
     public let captions: [CompiledCaptionCue]
     public let wordOutputRanges: [String: TimeRangeMs]
     public let totalSourceDurationMs: Int
+    /// Output duration of the primary video clip (after cuts).
+    public let primaryOutputDurationMs: Int
+    /// Total output duration including any appended secondary video clips.
     public let totalOutputDurationMs: Int
 
     public init(
@@ -88,6 +91,7 @@ public struct CompiledTimeline: Sendable, Equatable {
         captions: [CompiledCaptionCue],
         wordOutputRanges: [String: TimeRangeMs],
         totalSourceDurationMs: Int,
+        primaryOutputDurationMs: Int? = nil,
         totalOutputDurationMs: Int
     ) {
         self.segments = segments
@@ -96,6 +100,7 @@ public struct CompiledTimeline: Sendable, Equatable {
         self.captions = captions
         self.wordOutputRanges = wordOutputRanges
         self.totalSourceDurationMs = totalSourceDurationMs
+        self.primaryOutputDurationMs = primaryOutputDurationMs ?? totalOutputDurationMs
         self.totalOutputDurationMs = totalOutputDurationMs
     }
 
@@ -123,6 +128,32 @@ public struct CompiledTimeline: Sendable, Equatable {
             }
         }
         return nil
+    }
+
+    /// Maps an output timeline selection range (`startMs..<endMs`) back to its bounding source media range.
+    public func sourceRange(forOutputRange outputRange: TimeRangeMs) -> TimeRangeMs? {
+        guard outputRange.durationMs > 0 else { return nil }
+        var minSource: Int?
+        var maxSource: Int?
+        for segment in segments {
+            let overlapStart = max(outputRange.startMs, segment.outputRangeMs.startMs)
+            let overlapEnd = min(outputRange.endMs, segment.outputRangeMs.endMs)
+            guard overlapEnd > overlapStart else { continue }
+            let sStart = segment.sourceRangeMs.startMs + (overlapStart - segment.outputRangeMs.startMs)
+            let sEnd = segment.sourceRangeMs.startMs + (overlapEnd - segment.outputRangeMs.startMs)
+            minSource = minSource.map { min($0, sStart) } ?? sStart
+            maxSource = maxSource.map { max($0, sEnd) } ?? sEnd
+        }
+        guard let lo = minSource, let hi = maxSource, hi > lo else { return nil }
+        return TimeRangeMs(startMs: lo, endMs: hi)
+    }
+
+    /// Returns all kept transcript words whose output ranges overlap the selected output timeframe.
+    public func words(inOutputRange outputRange: TimeRangeMs, from project: CallcutProject) -> [TranscriptWord] {
+        project.words.filter { word in
+            guard let out = wordOutputRanges[word.id] else { return false }
+            return out.overlaps(outputRange)
+        }
     }
 
     /// Finds the active or nearest word ID at an output timeline position.
@@ -193,23 +224,45 @@ public enum TimelineCompiler {
     public static func compile(_ project: CallcutProject) -> CompiledTimeline {
         let mediaDuration = project.media.durationMs
 
-        // If no transcript words exist yet, keep the entire raw media intact.
+        // If no transcript words exist yet, compile directly from source media minus deletedTimeRanges.
         if project.words.isEmpty {
             let fullRange = TimeRangeMs(startMs: 0, endMs: mediaDuration)
-            let segment = CompiledSegment(
-                id: 0,
-                sourceRangeMs: fullRange,
-                outputRangeMs: fullRange,
-                wordIds: []
-            )
+            var keptSourceRanges: [TimeRangeMs] = mediaDuration > 0 ? [fullRange] : []
+            for cut in ProjectReducer.mergeRanges(project.deletedTimeRanges) {
+                keptSourceRanges = ProjectReducer.subtractRange(cut, from: keptSourceRanges)
+            }
+            keptSourceRanges = keptSourceRanges.filter { $0.durationMs >= 60 }
+
+            var segments: [CompiledSegment] = []
+            var cursorMs = 0
+            for (segIdx, src) in keptSourceRanges.enumerated() {
+                let out = TimeRangeMs(startMs: cursorMs, endMs: cursorMs + src.durationMs)
+                segments.append(CompiledSegment(
+                    id: segIdx,
+                    sourceRangeMs: src,
+                    outputRangeMs: out,
+                    wordIds: []
+                ))
+                cursorMs = out.endMs
+            }
+
+            let compiledZooms = mapTimeZooms(project.timeZooms, onto: segments)
+            let compiledCallouts = mapTimeCallouts(project.timeCallouts, onto: segments, totalOutputMs: cursorMs)
+
+            let overlayEndMs = (project.appendedVideos + project.imageOverlays + project.audioOverlays)
+                .map { $0.outputRangeMs.endMs }
+                .max() ?? 0
+            let totalOutMs = max(cursorMs, overlayEndMs)
+
             return CompiledTimeline(
-                segments: mediaDuration > 0 ? [segment] : [],
-                zooms: [],
-                callouts: [],
+                segments: segments,
+                zooms: compiledZooms,
+                callouts: compiledCallouts,
                 captions: [],
                 wordOutputRanges: [:],
-                totalSourceDurationMs: mediaDuration,
-                totalOutputDurationMs: mediaDuration
+                totalSourceDurationMs: max(mediaDuration, totalOutMs),
+                primaryOutputDurationMs: cursorMs,
+                totalOutputDurationMs: totalOutMs
             )
         }
 
@@ -258,36 +311,47 @@ public enum TimelineCompiler {
             ))
         }
 
-        // Step 2: Lay segments sequentially onto output timeline & map kept words.
+        // Step 2: Subtract any explicit deletedTimeRanges and lay segments sequentially onto output timeline.
+        let normalizedTimeCuts = ProjectReducer.mergeRanges(project.deletedTimeRanges)
         var segments: [CompiledSegment] = []
         var wordOutputRanges: [String: TimeRangeMs] = [:]
         let wordsById = Dictionary(uniqueKeysWithValues: project.words.map { ($0.id, $0) })
 
         var cursorMs = 0
-        for (segIdx, group) in groups.enumerated() {
-            let sourceRange = TimeRangeMs(startMs: group.startMs, endMs: group.endMs)
-            let outputRange = TimeRangeMs(startMs: cursorMs, endMs: cursorMs + sourceRange.durationMs)
-            segments.append(CompiledSegment(
-                id: segIdx,
-                sourceRangeMs: sourceRange,
-                outputRangeMs: outputRange,
-                wordIds: group.wordIds
-            ))
-
-            for wId in group.wordIds {
-                guard let w = wordsById[wId] else { continue }
-                let relStart = max(0, w.startMs - sourceRange.startMs)
-                let relEnd = min(sourceRange.durationMs, max(relStart + 1, w.endMs - sourceRange.startMs))
-                wordOutputRanges[wId] = TimeRangeMs(
-                    startMs: outputRange.startMs + relStart,
-                    endMs: outputRange.startMs + relEnd
-                )
+        for group in groups {
+            var pieces = [TimeRangeMs(startMs: group.startMs, endMs: group.endMs)]
+            for cut in normalizedTimeCuts {
+                pieces = ProjectReducer.subtractRange(cut, from: pieces)
             }
+            for sourceRange in pieces where sourceRange.durationMs >= 40 {
+                let survivingWordIds = group.wordIds.filter { wId in
+                    guard let w = wordsById[wId] else { return false }
+                    let mid = (w.startMs + w.endMs) / 2
+                    return sourceRange.contains(mid)
+                }
+                let outputRange = TimeRangeMs(startMs: cursorMs, endMs: cursorMs + sourceRange.durationMs)
+                segments.append(CompiledSegment(
+                    id: segments.count,
+                    sourceRangeMs: sourceRange,
+                    outputRangeMs: outputRange,
+                    wordIds: survivingWordIds
+                ))
 
-            cursorMs = outputRange.endMs
+                for wId in survivingWordIds {
+                    guard let w = wordsById[wId] else { continue }
+                    let relStart = max(0, w.startMs - sourceRange.startMs)
+                    let relEnd = min(sourceRange.durationMs, max(relStart + 1, w.endMs - sourceRange.startMs))
+                    wordOutputRanges[wId] = TimeRangeMs(
+                        startMs: outputRange.startMs + relStart,
+                        endMs: outputRange.startMs + relEnd
+                    )
+                }
+
+                cursorMs = outputRange.endMs
+            }
         }
 
-        // Step 3: Compile zooms onto output timeline (resolving surviving words in range).
+        // Step 3: Compile word-anchored & time-anchored zooms onto output timeline.
         let indexById = Dictionary(uniqueKeysWithValues: project.words.enumerated().map { ($1.id, $0) })
         var compiledZooms: [CompiledZoom] = []
         for zoom in project.zooms {
@@ -303,9 +367,10 @@ public enum TimelineCompiler {
                 easing: zoom.easing
             ))
         }
+        compiledZooms.append(contentsOf: mapTimeZooms(project.timeZooms, onto: segments))
         compiledZooms.sort { $0.outputRangeMs.startMs < $1.outputRangeMs.startMs }
 
-        // Step 4: Compile callout overlays onto output timeline.
+        // Step 4: Compile word-anchored & time-anchored callout overlays onto output timeline.
         var compiledCallouts: [CompiledCallout] = []
         for callout in project.callouts {
             guard let startIdx = indexById[callout.atWordId] else { continue }
@@ -320,6 +385,7 @@ public enum TimelineCompiler {
                 style: callout.style
             ))
         }
+        compiledCallouts.append(contentsOf: mapTimeCallouts(project.timeCallouts, onto: segments, totalOutputMs: cursorMs))
         compiledCallouts.sort { $0.outputRangeMs.startMs < $1.outputRangeMs.startMs }
 
         // Step 5: Build tasteful caption cues grouped by preset word count.
@@ -355,14 +421,65 @@ public enum TimelineCompiler {
             flushBuffer()
         }
 
+        let overlayEndMs = (project.appendedVideos + project.imageOverlays + project.audioOverlays)
+            .map { $0.outputRangeMs.endMs }
+            .max() ?? 0
+        let totalOutMs = max(cursorMs, overlayEndMs)
+
         return CompiledTimeline(
             segments: segments,
             zooms: compiledZooms,
             callouts: compiledCallouts,
             captions: compiledCaptions,
             wordOutputRanges: wordOutputRanges,
-            totalSourceDurationMs: mediaDuration,
-            totalOutputDurationMs: cursorMs
+            totalSourceDurationMs: max(mediaDuration, totalOutMs),
+            primaryOutputDurationMs: cursorMs,
+            totalOutputDurationMs: totalOutMs
         )
+    }
+
+    private static func mapSourceRange(_ sourceRange: TimeRangeMs, onto segments: [CompiledSegment]) -> TimeRangeMs? {
+        var minOut: Int?
+        var maxOut: Int?
+        for seg in segments {
+            let overlapStart = max(sourceRange.startMs, seg.sourceRangeMs.startMs)
+            let overlapEnd = min(sourceRange.endMs, seg.sourceRangeMs.endMs)
+            guard overlapEnd > overlapStart else { continue }
+            let outStart = seg.outputRangeMs.startMs + (overlapStart - seg.sourceRangeMs.startMs)
+            let outEnd = seg.outputRangeMs.startMs + (overlapEnd - seg.sourceRangeMs.startMs)
+            minOut = minOut.map { min($0, outStart) } ?? outStart
+            maxOut = maxOut.map { max($0, outEnd) } ?? outEnd
+        }
+        guard let lo = minOut, let hi = maxOut, hi > lo else { return nil }
+        return TimeRangeMs(startMs: lo, endMs: hi)
+    }
+
+    private static func mapTimeZooms(_ timeZooms: [TimeZoomEffect], onto segments: [CompiledSegment]) -> [CompiledZoom] {
+        timeZooms.compactMap { zoom in
+            guard let outRange = mapSourceRange(zoom.sourceRangeMs, onto: segments) else { return nil }
+            return CompiledZoom(
+                id: zoom.id,
+                outputRangeMs: outRange,
+                scale: zoom.scale,
+                easing: zoom.easing
+            )
+        }.sorted { $0.outputRangeMs.startMs < $1.outputRangeMs.startMs }
+    }
+
+    private static func mapTimeCallouts(
+        _ timeCallouts: [TimeCalloutOverlay],
+        onto segments: [CompiledSegment],
+        totalOutputMs: Int
+    ) -> [CompiledCallout] {
+        timeCallouts.compactMap { callout in
+            guard let outRange = mapSourceRange(callout.sourceRangeMs, onto: segments) else { return nil }
+            let endMs = min(totalOutputMs, max(outRange.endMs, outRange.startMs + 800))
+            return CompiledCallout(
+                id: callout.id,
+                outputRangeMs: TimeRangeMs(startMs: outRange.startMs, endMs: endMs),
+                text: callout.text,
+                style: callout.style
+            )
+        }.sorted { $0.outputRangeMs.startMs < $1.outputRangeMs.startMs }
     }
 }

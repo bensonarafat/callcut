@@ -25,8 +25,15 @@ public enum ProjectStorage {
         let createdAt: Date
         let updatedAt: Date
         let deletedWordIds: [String]
+        let deletedTimeRanges: [TimeRangeMs]?
+        let mediaAssets: [ProjectMediaAsset]?
+        let appendedVideos: [TimelineClipOverlay]?
+        let imageOverlays: [TimelineClipOverlay]?
+        let audioOverlays: [TimelineClipOverlay]?
         let zooms: [ZoomEffect]
+        let timeZooms: [TimeZoomEffect]?
         let callouts: [CalloutOverlay]
+        let timeCallouts: [TimeCalloutOverlay]?
         let stylePreset: StylePreset
         let aspectRatio: AspectRatio
         let cleanupTightness: CleanupTightness
@@ -50,8 +57,15 @@ public enum ProjectStorage {
             createdAt: project.createdAt,
             updatedAt: project.updatedAt,
             deletedWordIds: project.deletedWordIds.sorted(),
+            deletedTimeRanges: project.deletedTimeRanges,
+            mediaAssets: project.mediaAssets,
+            appendedVideos: project.appendedVideos,
+            imageOverlays: project.imageOverlays,
+            audioOverlays: project.audioOverlays,
             zooms: project.zooms,
+            timeZooms: project.timeZooms,
             callouts: project.callouts,
+            timeCallouts: project.timeCallouts,
             stylePreset: project.stylePreset,
             aspectRatio: project.aspectRatio,
             cleanupTightness: project.cleanupTightness,
@@ -102,10 +116,17 @@ public enum ProjectStorage {
             createdAt: manifest.createdAt,
             updatedAt: manifest.updatedAt,
             media: media,
+            mediaAssets: manifest.mediaAssets ?? [],
+            appendedVideos: manifest.appendedVideos ?? [],
+            imageOverlays: manifest.imageOverlays ?? [],
+            audioOverlays: manifest.audioOverlays ?? [],
             words: words,
             deletedWordIds: Set(manifest.deletedWordIds),
+            deletedTimeRanges: manifest.deletedTimeRanges ?? [],
             zooms: manifest.zooms,
+            timeZooms: manifest.timeZooms ?? [],
             callouts: manifest.callouts,
+            timeCallouts: manifest.timeCallouts ?? [],
             stylePreset: manifest.stylePreset,
             aspectRatio: manifest.aspectRatio,
             cleanupTightness: manifest.cleanupTightness,

@@ -50,6 +50,124 @@ struct CallcutMediaEngineTests {
         #expect(compiled.activeCaptionCue(atOutputTimeMs: outputMs) != nil)
     }
 
+    @Test("VideoFrameCompositor always returns a valid finite CIImage for nil, empty, or infinite source frames")
+    func testCoreImageFrameCompositorHandlesNilEmptyAndInfiniteSources() {
+        var project = DemoProjectFactory.makeSampleCreatorProject()
+        project.aspectRatio = .vertical9x16
+        project.callouts.append(CalloutOverlay(atWordId: "w_0019", durationWords: 3, text: "Safe Frame"))
+        let compiled = TimelineCompiler.compile(project)
+        let renderSize = CGSize(width: 540, height: 960)
+        let outputMs = compiled.wordOutputRanges["w_0019"]!.startMs + 20
+
+        let overlayImage = CIImage(color: CIColor(red: 0.68, green: 0.86, blue: 0.29))
+            .cropped(to: CGRect(x: 0, y: 0, width: 400, height: 400))
+        let overlay = LoadedImageOverlay(
+            overlay: TimelineClipOverlay(
+                assetId: UUID(),
+                fileName: "slide.png",
+                localPath: "/tmp/slide.png",
+                kind: .image,
+                outputStartMs: 0,
+                durationMs: 30_000
+            ),
+            image: overlayImage
+        )
+
+        let inputs: [CIImage?] = [nil, CIImage.empty(), CIImage(color: .clear)]
+        for candidate in inputs {
+            let rendered = VideoFrameCompositor.renderFrame(
+                sourceImage: candidate,
+                outputMs: outputMs,
+                renderSize: renderSize,
+                timeline: compiled,
+                faceTrack: .centered,
+                preset: .founderMinimal,
+                captionsEnabled: true,
+                imageOverlays: [overlay]
+            )
+            #expect(!rendered.extent.isEmpty)
+            #expect(!rendered.extent.isInfinite)
+            #expect(Int(rendered.extent.width) == 540)
+            #expect(Int(rendered.extent.height) == 960)
+        }
+    }
+
+    @Test("CompositionBuilder safely builds stacked video-only clips without gaps or audio track crashes")
+    func testCompositionBuilderStackedVideoOnlyClips() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CallcutCIFilterTest_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        func writeTinyVideoOnlyMov(to url: URL, width: Int, height: Int, frames: Int) async throws {
+            var pb: CVPixelBuffer?
+            CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &pb)
+            let buffer = try #require(pb)
+            var desc: CMVideoFormatDescription?
+            CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buffer, formatDescriptionOut: &desc)
+            let formatDesc = try #require(desc)
+
+            let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+            let input = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: formatDesc)
+            input.expectsMediaDataInRealTime = false
+            writer.add(input)
+            #expect(writer.startWriting())
+            writer.startSession(atSourceTime: .zero)
+
+            for i in 0..<frames {
+                while !input.isReadyForMoreMediaData && writer.status == .writing {
+                    try await Task.sleep(for: .milliseconds(2))
+                }
+                var timing = CMSampleTimingInfo(
+                    duration: CMTime(value: 1, timescale: 24),
+                    presentationTimeStamp: CMTime(value: CMTimeValue(i), timescale: 24),
+                    decodeTimeStamp: .invalid
+                )
+                var sb: CMSampleBuffer?
+                CMSampleBufferCreateReadyWithImageBuffer(
+                    allocator: kCFAllocatorDefault,
+                    imageBuffer: buffer,
+                    formatDescription: formatDesc,
+                    sampleTiming: &timing,
+                    sampleBufferOut: &sb
+                )
+                if let sb { input.append(sb) }
+            }
+            input.markAsFinished()
+            await writer.finishWriting()
+            #expect(writer.status == .completed)
+        }
+
+        let clipA = tmpDir.appendingPathComponent("clipA.mov")
+        let clipB = tmpDir.appendingPathComponent("clipB.mov")
+        try await writeTinyVideoOnlyMov(to: clipA, width: 128, height: 128, frames: 12)
+        try await writeTinyVideoOnlyMov(to: clipB, width: 128, height: 128, frames: 16)
+
+        let stackedOverlay = TimelineClipOverlay(
+            assetId: UUID(),
+            fileName: "clipB.mov",
+            localPath: clipB.path,
+            kind: .video,
+            outputStartMs: 0,
+            durationMs: 700
+        )
+        let project = CallcutProject(
+            name: "Stacked Silent Clips",
+            media: MediaReference(fileName: "clipA.mov", localPath: clipA.path, durationMs: 500, width: 128, height: 128, fps: 24),
+            appendedVideos: [stackedOverlay],
+            aspectRatio: .landscape16x9
+        )
+
+        let built = try await CompositionBuilder.build(project: project, mediaURL: clipA)
+        let videoTracks = try await built.composition.loadTracks(withMediaType: .video)
+        let track = try #require(videoTracks.first)
+        let segments = try await track.load(.segments)
+        #expect(!segments.isEmpty)
+        #expect(segments.allSatisfy { !$0.isEmpty })
+        #expect(CMTimeGetSeconds(built.composition.duration) > 0.5)
+        #expect(built.renderSize.width >= 2 && built.renderSize.height >= 2)
+    }
+
     @Test("FCPXMLExporter generates valid FCPXML v1.11 with spine clips, zoom markers, and callouts")
     func testFCPXMLGeneration() {
         var project = DemoProjectFactory.makeSampleCreatorProject()

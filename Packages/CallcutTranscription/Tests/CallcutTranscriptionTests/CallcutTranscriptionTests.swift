@@ -65,4 +65,98 @@ struct CallcutTranscriptionTests {
         #expect(abs(gap.startMs - 1000) <= 60)
         #expect(abs(gap.endMs - 2000) <= 60)
     }
+
+    @Test("AppleSpeechTranscriptionEngine and VADSilenceDetector safely handle video clips with no audio track")
+    func testSilentVideoWithoutAudioTrackDoesNotCrash() async throws {
+        let movURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CallcutNoAudioTest_\(UUID().uuidString).mov")
+        defer { try? FileManager.default.removeItem(at: movURL) }
+
+        // Write a tiny 4-frame video-only .mov (zero audio tracks) in-process.
+        var pixelBuffer: CVPixelBuffer?
+        CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            64,
+            64,
+            kCVPixelFormatType_32BGRA,
+            nil,
+            &pixelBuffer
+        )
+        let buffer = try #require(pixelBuffer)
+        var formatDesc: CMVideoFormatDescription?
+        CMVideoFormatDescriptionCreateForImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: buffer,
+            formatDescriptionOut: &formatDesc
+        )
+        let videoFormatDesc = try #require(formatDesc)
+
+        let writer = try AVAssetWriter(outputURL: movURL, fileType: .mov)
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: videoFormatDesc)
+        videoInput.expectsMediaDataInRealTime = false
+        writer.add(videoInput)
+        #expect(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+
+        for frame in 0..<4 {
+            while !videoInput.isReadyForMoreMediaData && writer.status == .writing {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            var timing = CMSampleTimingInfo(
+                duration: CMTime(value: 1, timescale: 24),
+                presentationTimeStamp: CMTime(value: CMTimeValue(frame), timescale: 24),
+                decodeTimeStamp: .invalid
+            )
+            var sampleBuffer: CMSampleBuffer?
+            CMSampleBufferCreateReadyWithImageBuffer(
+                allocator: kCFAllocatorDefault,
+                imageBuffer: buffer,
+                formatDescription: videoFormatDesc,
+                sampleTiming: &timing,
+                sampleBufferOut: &sampleBuffer
+            )
+            if let sampleBuffer {
+                videoInput.append(sampleBuffer)
+            }
+        }
+        videoInput.markAsFinished()
+        await writer.finishWriting()
+        #expect(writer.status == .completed)
+
+        let hasAudio = await AppleSpeechTranscriptionEngine.hasReadableAudioTrack(in: movURL)
+        #expect(hasAudio == false)
+
+        let engine = AppleSpeechTranscriptionEngine()
+        let transcription = try await engine.transcribe(mediaURL: movURL)
+        #expect(transcription.words.isEmpty)
+        #expect(transcription.silences.isEmpty)
+
+        let silences = try await VADSilenceDetector.detectSilences(in: movURL)
+        #expect(silences.isEmpty)
+    }
+
+    @Test("ElevenLabsScribeTranscriptionEngine parses word timestamps cleanly and skips spacing tokens")
+    func testElevenLabsScribeJSONParsing() throws {
+        let json = """
+        {
+          "language_code": "eng",
+          "text": "Hey Callcut works.",
+          "words": [
+            { "text": "Hey", "start": 0.10, "end": 0.35, "type": "word", "speaker_id": "speaker_0" },
+            { "text": " ", "start": 0.35, "end": 0.40, "type": "spacing" },
+            { "text": "Callcut", "start": 0.40, "end": 0.85, "type": "word", "speaker_id": "speaker_0" },
+            { "text": " ", "start": 0.85, "end": 0.90, "type": "spacing" },
+            { "text": "works.", "start": 0.90, "end": 1.32, "type": "word", "speaker_id": "speaker_0" }
+          ]
+        }
+        """
+        let words = try ElevenLabsScribeTranscriptionEngine.parseScribeResponse(Data(json.utf8))
+        #expect(words.count == 3)
+        #expect(words[0].text == "Hey")
+        #expect(words[0].startMs == 100)
+        #expect(words[0].endMs == 350)
+        #expect(words[1].text == "Callcut")
+        #expect(words[2].text == "works.")
+        #expect(words[2].endMs == 1320)
+    }
 }

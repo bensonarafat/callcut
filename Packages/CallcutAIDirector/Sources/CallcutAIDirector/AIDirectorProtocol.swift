@@ -84,17 +84,29 @@ public struct DirectorRequest: Sendable {
     public let mode: DirectorRequestMode
     public let project: CallcutProject
     public let compiledTimeline: CompiledTimeline
+    /// Optional creator-selected output timeline timeframe (e.g. dragged on the timeline).
+    public let selectedOutputRangeMs: TimeRangeMs?
+    /// Current playhead position on the output timeline (ms), used when a clip has no transcript.
+    public let playheadOutputMs: Int?
+    /// Optional serialized summary/content of user-attached files (scripts, notes, B-roll filenames).
+    public let attachmentsContext: String?
 
     public init(
         instruction: String,
         mode: DirectorRequestMode,
         project: CallcutProject,
-        compiledTimeline: CompiledTimeline
+        compiledTimeline: CompiledTimeline,
+        selectedOutputRangeMs: TimeRangeMs? = nil,
+        playheadOutputMs: Int? = nil,
+        attachmentsContext: String? = nil
     ) {
         self.instruction = instruction
         self.mode = mode
         self.project = project
         self.compiledTimeline = compiledTimeline
+        self.selectedOutputRangeMs = selectedOutputRangeMs
+        self.playheadOutputMs = playheadOutputMs
+        self.attachmentsContext = attachmentsContext
     }
 }
 

@@ -105,4 +105,61 @@ struct CallcutAIDirectorTests {
         #expect(aReq.url?.absoluteString.hasSuffix("/messages") == true)
         #expect(aReq.value(forHTTPHeaderField: "x-api-key") == "test-key")
     }
+
+    @Test("AI Director scopes edits to any selected timeframe even without a transcript")
+    func testTimeframeSelectedAIDirector() async throws {
+        let project = CallcutProject(
+            name: "No Transcript Clip",
+            media: MediaReference(fileName: "clip.mp4", localPath: "", durationMs: 30_000),
+            words: []
+        )
+        let compiled = TimelineCompiler.compile(project)
+        let service = AIDirectorService(configuration: AIDirectorConfiguration(provider: .localOffline))
+
+        // 1. User drags 00:04..00:10 on timeline and asks AI to zoom + add callout
+        let selection = TimeRangeMs(startMs: 4_000, endMs: 10_000)
+        let zoomReq = DirectorRequest(
+            instruction: "Zoom 122% here and pop up 'Chasing butterflies'",
+            mode: .textPrompt(anchorWordId: nil),
+            project: project,
+            compiledTimeline: compiled,
+            selectedOutputRangeMs: selection,
+            playheadOutputMs: 4_000
+        )
+
+        let prompt = DirectorContextPacker.buildUserPrompt(for: zoomReq)
+        #expect(prompt.contains("Selected Source Timeframe: 4000..10000 ms"))
+
+        let zoomResult = try await service.direct(zoomReq)
+        #expect(zoomResult.rejectedCount == 0)
+        #expect(zoomResult.sanitizedPatch.operations.count == 2)
+        let (zoomedProject, _) = ProjectReducer.apply(patch: zoomResult.sanitizedPatch, to: project)
+        #expect(zoomedProject.timeZooms.first?.sourceRangeMs == selection)
+        #expect(zoomedProject.timeCallouts.first?.text == "Chasing butterflies")
+
+        // 2. User asks AI to cut the selected timeframe
+        let cutReq = DirectorRequest(
+            instruction: "Cut this part out",
+            mode: .textPrompt(anchorWordId: nil),
+            project: project,
+            compiledTimeline: compiled,
+            selectedOutputRangeMs: selection,
+            playheadOutputMs: 4_000
+        )
+        let cutResult = try await service.direct(cutReq)
+        let (cutProject, _) = ProjectReducer.apply(patch: cutResult.sanitizedPatch, to: project)
+        let cutCompiled = TimelineCompiler.compile(cutProject)
+        #expect(cutCompiled.totalOutputDurationMs == 24_000)
+
+        // 3. User types explicit timestamps directly without dragging
+        let typedReq = DirectorRequest(
+            instruction: "Keep only 0:05 to 0:12",
+            mode: .textPrompt(anchorWordId: nil),
+            project: project,
+            compiledTimeline: compiled
+        )
+        let typedResult = try await service.direct(typedReq)
+        let (trimmedProject, _) = ProjectReducer.apply(patch: typedResult.sanitizedPatch, to: project)
+        #expect(TimelineCompiler.compile(trimmedProject).totalOutputDurationMs == 7_000)
+    }
 }

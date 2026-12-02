@@ -107,8 +107,17 @@ public enum VADSilenceDetector {
         windowMs: Int = 20
     ) async throws -> [TimeRangeMs] {
         let asset = AVURLAsset(url: mediaURL)
-        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
-        guard let track = audioTracks.first else { return [] }
+        let audioTracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+        var validTrack: AVAssetTrack?
+        for candidate in audioTracks {
+            let isEnabled = (try? await candidate.load(.isEnabled)) ?? true
+            let timeRange = (try? await candidate.load(.timeRange)) ?? .zero
+            if isEnabled && CMTimeCompare(timeRange.duration, .zero) > 0 {
+                validTrack = candidate
+                break
+            }
+        }
+        guard let track = validTrack else { return [] }
 
         let reader = try AVAssetReader(asset: asset)
         let sampleRate = 16_000

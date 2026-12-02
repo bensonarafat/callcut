@@ -17,19 +17,35 @@ public struct TimelinePatch: Codable, Sendable, Equatable {
 public enum PatchOperation: Codable, Sendable, Equatable {
     case deleteWordRange(startWordId: String, endWordId: String, reason: String? = nil)
     case restoreWordRange(startWordId: String, endWordId: String)
+    case cutTimeRange(startMs: Int, endMs: Int, reason: String? = nil)
+    case trimToTimeRange(startMs: Int, endMs: Int, reason: String? = nil)
+    case restoreTimeRange(startMs: Int, endMs: Int)
     case addZoom(startWordId: String, endWordId: String, scale: Double, easing: ZoomEasing? = nil)
+    case addTimeZoom(startMs: Int, endMs: Int, scale: Double, easing: ZoomEasing? = nil)
     case removeZoom(id: UUID)
     case addCallout(atWordId: String, durationWords: Int, text: String, style: CalloutStyle? = nil)
+    case addTimeCallout(startMs: Int, endMs: Int, text: String, style: CalloutStyle? = nil)
     case removeCallout(id: UUID)
     case setStylePreset(preset: StylePreset)
     case setAspectRatio(aspectRatio: AspectRatio)
     case setCaptionsEnabled(enabled: Bool)
     case applyMagicCleanup(tightness: CleanupTightness, removeFillers: Bool, removeBadTakes: Bool)
+    case addMediaAsset(asset: ProjectMediaAsset)
+    case removeMediaAsset(id: UUID)
+    case addTimelineOverlay(overlay: TimelineClipOverlay)
+    case removeTimelineOverlay(id: UUID)
+    case updateTimelineOverlayVolume(id: UUID, volume: Double)
+    case moveTimelineOverlay(id: UUID, outputStartMs: Int)
+    case toggleTimelineOverlayHidden(id: UUID)
+    case toggleTimelineOverlayMuted(id: UUID)
+    case toggleTimelineOverlayLocked(id: UUID)
 
     private enum CodingKeys: String, CodingKey {
         case op
         case startWordId
         case endWordId
+        case startMs
+        case endMs
         case reason
         case scale
         case easing
@@ -44,6 +60,9 @@ public enum PatchOperation: Codable, Sendable, Equatable {
         case tightness
         case removeFillers
         case removeBadTakes
+        case asset
+        case overlay
+        case volume
     }
 
     public init(from decoder: Decoder) throws {
@@ -61,10 +80,34 @@ public enum PatchOperation: Codable, Sendable, Equatable {
                 startWordId: try container.decode(String.self, forKey: .startWordId),
                 endWordId: try container.decode(String.self, forKey: .endWordId)
             )
+        case "cutTimeRange":
+            self = .cutTimeRange(
+                startMs: try container.decode(Int.self, forKey: .startMs),
+                endMs: try container.decode(Int.self, forKey: .endMs),
+                reason: try container.decodeIfPresent(String.self, forKey: .reason)
+            )
+        case "trimToTimeRange":
+            self = .trimToTimeRange(
+                startMs: try container.decode(Int.self, forKey: .startMs),
+                endMs: try container.decode(Int.self, forKey: .endMs),
+                reason: try container.decodeIfPresent(String.self, forKey: .reason)
+            )
+        case "restoreTimeRange":
+            self = .restoreTimeRange(
+                startMs: try container.decode(Int.self, forKey: .startMs),
+                endMs: try container.decode(Int.self, forKey: .endMs)
+            )
         case "addZoom":
             self = .addZoom(
                 startWordId: try container.decode(String.self, forKey: .startWordId),
                 endWordId: try container.decode(String.self, forKey: .endWordId),
+                scale: try container.decodeIfPresent(Double.self, forKey: .scale) ?? 1.14,
+                easing: try container.decodeIfPresent(ZoomEasing.self, forKey: .easing)
+            )
+        case "addTimeZoom":
+            self = .addTimeZoom(
+                startMs: try container.decode(Int.self, forKey: .startMs),
+                endMs: try container.decode(Int.self, forKey: .endMs),
                 scale: try container.decodeIfPresent(Double.self, forKey: .scale) ?? 1.14,
                 easing: try container.decodeIfPresent(ZoomEasing.self, forKey: .easing)
             )
@@ -74,6 +117,13 @@ public enum PatchOperation: Codable, Sendable, Equatable {
             self = .addCallout(
                 atWordId: try container.decode(String.self, forKey: .atWordId),
                 durationWords: try container.decodeIfPresent(Int.self, forKey: .durationWords) ?? 4,
+                text: try container.decode(String.self, forKey: .text),
+                style: try container.decodeIfPresent(CalloutStyle.self, forKey: .style)
+            )
+        case "addTimeCallout":
+            self = .addTimeCallout(
+                startMs: try container.decode(Int.self, forKey: .startMs),
+                endMs: try container.decode(Int.self, forKey: .endMs),
                 text: try container.decode(String.self, forKey: .text),
                 style: try container.decodeIfPresent(CalloutStyle.self, forKey: .style)
             )
@@ -91,6 +141,30 @@ public enum PatchOperation: Codable, Sendable, Equatable {
                 removeFillers: try container.decodeIfPresent(Bool.self, forKey: .removeFillers) ?? true,
                 removeBadTakes: try container.decodeIfPresent(Bool.self, forKey: .removeBadTakes) ?? true
             )
+        case "addMediaAsset":
+            self = .addMediaAsset(asset: try container.decode(ProjectMediaAsset.self, forKey: .asset))
+        case "removeMediaAsset":
+            self = .removeMediaAsset(id: try container.decode(UUID.self, forKey: .id))
+        case "addTimelineOverlay":
+            self = .addTimelineOverlay(overlay: try container.decode(TimelineClipOverlay.self, forKey: .overlay))
+        case "removeTimelineOverlay":
+            self = .removeTimelineOverlay(id: try container.decode(UUID.self, forKey: .id))
+        case "updateTimelineOverlayVolume":
+            self = .updateTimelineOverlayVolume(
+                id: try container.decode(UUID.self, forKey: .id),
+                volume: try container.decode(Double.self, forKey: .volume)
+            )
+        case "moveTimelineOverlay":
+            self = .moveTimelineOverlay(
+                id: try container.decode(UUID.self, forKey: .id),
+                outputStartMs: try container.decode(Int.self, forKey: .startMs)
+            )
+        case "toggleTimelineOverlayHidden":
+            self = .toggleTimelineOverlayHidden(id: try container.decode(UUID.self, forKey: .id))
+        case "toggleTimelineOverlayMuted":
+            self = .toggleTimelineOverlayMuted(id: try container.decode(UUID.self, forKey: .id))
+        case "toggleTimelineOverlayLocked":
+            self = .toggleTimelineOverlayLocked(id: try container.decode(UUID.self, forKey: .id))
         default:
             throw DecodingError.dataCorruptedError(
                 forKey: .op,
@@ -112,10 +186,30 @@ public enum PatchOperation: Codable, Sendable, Equatable {
             try container.encode("restoreWordRange", forKey: .op)
             try container.encode(startWordId, forKey: .startWordId)
             try container.encode(endWordId, forKey: .endWordId)
+        case let .cutTimeRange(startMs, endMs, reason):
+            try container.encode("cutTimeRange", forKey: .op)
+            try container.encode(startMs, forKey: .startMs)
+            try container.encode(endMs, forKey: .endMs)
+            try container.encodeIfPresent(reason, forKey: .reason)
+        case let .trimToTimeRange(startMs, endMs, reason):
+            try container.encode("trimToTimeRange", forKey: .op)
+            try container.encode(startMs, forKey: .startMs)
+            try container.encode(endMs, forKey: .endMs)
+            try container.encodeIfPresent(reason, forKey: .reason)
+        case let .restoreTimeRange(startMs, endMs):
+            try container.encode("restoreTimeRange", forKey: .op)
+            try container.encode(startMs, forKey: .startMs)
+            try container.encode(endMs, forKey: .endMs)
         case let .addZoom(startWordId, endWordId, scale, easing):
             try container.encode("addZoom", forKey: .op)
             try container.encode(startWordId, forKey: .startWordId)
             try container.encode(endWordId, forKey: .endWordId)
+            try container.encode(scale, forKey: .scale)
+            try container.encodeIfPresent(easing, forKey: .easing)
+        case let .addTimeZoom(startMs, endMs, scale, easing):
+            try container.encode("addTimeZoom", forKey: .op)
+            try container.encode(startMs, forKey: .startMs)
+            try container.encode(endMs, forKey: .endMs)
             try container.encode(scale, forKey: .scale)
             try container.encodeIfPresent(easing, forKey: .easing)
         case let .removeZoom(id):
@@ -125,6 +219,12 @@ public enum PatchOperation: Codable, Sendable, Equatable {
             try container.encode("addCallout", forKey: .op)
             try container.encode(atWordId, forKey: .atWordId)
             try container.encode(durationWords, forKey: .durationWords)
+            try container.encode(text, forKey: .text)
+            try container.encodeIfPresent(style, forKey: .style)
+        case let .addTimeCallout(startMs, endMs, text, style):
+            try container.encode("addTimeCallout", forKey: .op)
+            try container.encode(startMs, forKey: .startMs)
+            try container.encode(endMs, forKey: .endMs)
             try container.encode(text, forKey: .text)
             try container.encodeIfPresent(style, forKey: .style)
         case let .removeCallout(id):
@@ -144,6 +244,35 @@ public enum PatchOperation: Codable, Sendable, Equatable {
             try container.encode(tightness, forKey: .tightness)
             try container.encode(removeFillers, forKey: .removeFillers)
             try container.encode(removeBadTakes, forKey: .removeBadTakes)
+        case let .addMediaAsset(asset):
+            try container.encode("addMediaAsset", forKey: .op)
+            try container.encode(asset, forKey: .asset)
+        case let .removeMediaAsset(id):
+            try container.encode("removeMediaAsset", forKey: .op)
+            try container.encode(id, forKey: .id)
+        case let .addTimelineOverlay(overlay):
+            try container.encode("addTimelineOverlay", forKey: .op)
+            try container.encode(overlay, forKey: .overlay)
+        case let .removeTimelineOverlay(id):
+            try container.encode("removeTimelineOverlay", forKey: .op)
+            try container.encode(id, forKey: .id)
+        case let .updateTimelineOverlayVolume(id, volume):
+            try container.encode("updateTimelineOverlayVolume", forKey: .op)
+            try container.encode(id, forKey: .id)
+            try container.encode(volume, forKey: .volume)
+        case let .moveTimelineOverlay(id, outputStartMs):
+            try container.encode("moveTimelineOverlay", forKey: .op)
+            try container.encode(id, forKey: .id)
+            try container.encode(outputStartMs, forKey: .startMs)
+        case let .toggleTimelineOverlayHidden(id):
+            try container.encode("toggleTimelineOverlayHidden", forKey: .op)
+            try container.encode(id, forKey: .id)
+        case let .toggleTimelineOverlayMuted(id):
+            try container.encode("toggleTimelineOverlayMuted", forKey: .op)
+            try container.encode(id, forKey: .id)
+        case let .toggleTimelineOverlayLocked(id):
+            try container.encode("toggleTimelineOverlayLocked", forKey: .op)
+            try container.encode(id, forKey: .id)
         }
     }
 }
@@ -178,6 +307,14 @@ public enum PatchValidator {
         var warnings: [String] = []
         var rejected = 0
 
+        let maxMs = max(1, project.media.durationMs)
+        func clampedTimeSpan(_ startMs: Int, _ endMs: Int) -> (Int, Int)? {
+            let lo = max(0, min(maxMs, min(startMs, endMs)))
+            let hi = max(0, min(maxMs, max(startMs, endMs)))
+            guard hi > lo else { return nil }
+            return (lo, hi)
+        }
+
         for op in patch.operations {
             switch op {
             case let .deleteWordRange(startId, endId, reason):
@@ -207,6 +344,30 @@ public enum PatchValidator {
                     endWordId: project.words[hi].id
                 ))
 
+            case let .cutTimeRange(startMs, endMs, reason):
+                guard let (lo, hi) = clampedTimeSpan(startMs, endMs) else {
+                    rejected += 1
+                    warnings.append("Ignored cutTimeRange(\(startMs)..\(endMs)): empty or out-of-bounds range.")
+                    continue
+                }
+                sanitizedOps.append(.cutTimeRange(startMs: lo, endMs: hi, reason: reason))
+
+            case let .trimToTimeRange(startMs, endMs, reason):
+                guard let (lo, hi) = clampedTimeSpan(startMs, endMs) else {
+                    rejected += 1
+                    warnings.append("Ignored trimToTimeRange(\(startMs)..\(endMs)): empty or out-of-bounds range.")
+                    continue
+                }
+                sanitizedOps.append(.trimToTimeRange(startMs: lo, endMs: hi, reason: reason))
+
+            case let .restoreTimeRange(startMs, endMs):
+                guard let (lo, hi) = clampedTimeSpan(startMs, endMs) else {
+                    rejected += 1
+                    warnings.append("Ignored restoreTimeRange(\(startMs)..\(endMs)): empty or out-of-bounds range.")
+                    continue
+                }
+                sanitizedOps.append(.restoreTimeRange(startMs: lo, endMs: hi))
+
             case let .addZoom(startId, endId, scale, easing):
                 guard let s = indexById[startId], let e = indexById[endId] else {
                     rejected += 1
@@ -222,6 +383,23 @@ public enum PatchValidator {
                 sanitizedOps.append(.addZoom(
                     startWordId: project.words[lo].id,
                     endWordId: project.words[hi].id,
+                    scale: clamped,
+                    easing: easing ?? .springSmooth
+                ))
+
+            case let .addTimeZoom(startMs, endMs, scale, easing):
+                guard let (lo, hi) = clampedTimeSpan(startMs, endMs) else {
+                    rejected += 1
+                    warnings.append("Ignored addTimeZoom(\(startMs)..\(endMs)): empty or out-of-bounds range.")
+                    continue
+                }
+                let clamped = min(maxZoomScale, max(minZoomScale, scale))
+                if clamped != scale {
+                    warnings.append("Clamped zoom scale \(scale) to tasteful bound \(clamped).")
+                }
+                sanitizedOps.append(.addTimeZoom(
+                    startMs: lo,
+                    endMs: hi,
                     scale: clamped,
                     easing: easing ?? .springSmooth
                 ))
@@ -247,7 +425,29 @@ public enum PatchValidator {
                     style: style ?? .statBadge
                 ))
 
-            case .removeZoom, .removeCallout, .setStylePreset, .setAspectRatio, .setCaptionsEnabled, .applyMagicCleanup:
+            case let .addTimeCallout(startMs, endMs, text, style):
+                guard let (lo, hi) = clampedTimeSpan(startMs, endMs) else {
+                    rejected += 1
+                    warnings.append("Ignored addTimeCallout(\(startMs)..\(endMs)): empty or out-of-bounds range.")
+                    continue
+                }
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else {
+                    rejected += 1
+                    warnings.append("Ignored addTimeCallout: empty callout text.")
+                    continue
+                }
+                let clampedText = String(trimmed.prefix(48))
+                sanitizedOps.append(.addTimeCallout(
+                    startMs: lo,
+                    endMs: hi,
+                    text: clampedText,
+                    style: style ?? .statBadge
+                ))
+
+            case .removeZoom, .removeCallout, .setStylePreset, .setAspectRatio, .setCaptionsEnabled, .applyMagicCleanup,
+                 .addMediaAsset, .removeMediaAsset, .addTimelineOverlay, .removeTimelineOverlay, .updateTimelineOverlayVolume,
+                 .moveTimelineOverlay, .toggleTimelineOverlayHidden, .toggleTimelineOverlayMuted, .toggleTimelineOverlayLocked:
                 sanitizedOps.append(op)
             }
         }

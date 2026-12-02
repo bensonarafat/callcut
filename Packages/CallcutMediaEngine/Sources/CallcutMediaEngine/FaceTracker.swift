@@ -62,7 +62,9 @@ public enum FaceTracker {
     ) async throws -> FaceTrackCurve {
         let asset = AVURLAsset(url: mediaURL)
         let duration = try await asset.load(.duration)
-        let durationMs = Int((CMTimeGetSeconds(duration) * 1000.0).rounded())
+        let rawSec = CMTimeGetSeconds(duration)
+        guard rawSec.isFinite && rawSec > 0 else { return .centered }
+        let durationMs = Int((rawSec * 1000.0).rounded())
         guard durationMs > 0 else { return .centered }
 
         let generator = AVAssetImageGenerator(asset: asset)

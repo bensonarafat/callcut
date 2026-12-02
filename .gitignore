@@ -9,3 +9,10 @@ DerivedData/
 *.mov
 *.fcpxml
 .env
+.env.production
+.env.local
+node_modules
+dist
+.parcel-cache
+social-agent/node_modules/**
+/social-agent/node_modules

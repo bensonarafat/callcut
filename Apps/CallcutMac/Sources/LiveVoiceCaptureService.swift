@@ -24,11 +24,7 @@ final class LiveVoiceCaptureService {
             )
         }
 
-        let status = await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { auth in
-                continuation.resume(returning: auth)
-            }
-        }
+        let status = await Self.requestSpeechAuthorization()
         guard status == .authorized else {
             throw NSError(
                 domain: "Callcut.VoiceDirector",
@@ -56,28 +52,63 @@ final class LiveVoiceCaptureService {
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        if recognizer.supportsOnDeviceRecognition {
-            request.requiresOnDeviceRecognition = true
-        }
+        // Let Apple Speech use on-device recognition when installed without failing if offline assets aren't downloaded yet.
+        request.requiresOnDeviceRecognition = false
         self.recognitionRequest = request
 
         let inputNode = audioEngine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
-        inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-            request.append(buffer)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            throw NSError(
+                domain: "Callcut.VoiceDirector",
+                code: 5,
+                userInfo: [NSLocalizedDescriptionKey: "No active audio input device was found. Check your microphone in System Settings → Sound."]
+            )
         }
+        inputNode.removeTap(onBus: 0)
+        Self.attachAudioTap(on: inputNode, format: format, request: request)
 
         audioEngine.prepare()
         try audioEngine.start()
 
-        recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, _ in
-            guard let result else { return }
-            let text = result.bestTranscription.formattedString
+        recognitionTask = Self.startRecognitionTask(recognizer: recognizer, request: request) { [weak self] text in
             Task { @MainActor [weak self] in
                 self?.latestTranscript = text
                 onPartial(text)
             }
+        }
+    }
+
+    // MARK: - Non-Isolated Objective-C Callback Bridges
+    // These MUST be `nonisolated` so Swift 6 does not insert MainActor queue assertions
+    // (`dispatch_assert_queue`) into callbacks invoked on GCD worker or CoreAudio IO threads.
+
+    nonisolated private static func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
+        await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { auth in
+                continuation.resume(returning: auth)
+            }
+        }
+    }
+
+    nonisolated private static func attachAudioTap(
+        on inputNode: AVAudioInputNode,
+        format: AVAudioFormat,
+        request: SFSpeechAudioBufferRecognitionRequest
+    ) {
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+            request.append(buffer)
+        }
+    }
+
+    nonisolated private static func startRecognitionTask(
+        recognizer: SFSpeechRecognizer,
+        request: SFSpeechAudioBufferRecognitionRequest,
+        onTranscript: @escaping @Sendable (String) -> Void
+    ) -> SFSpeechRecognitionTask {
+        recognizer.recognitionTask(with: request) { result, _ in
+            guard let result else { return }
+            onTranscript(result.bestTranscription.formattedString)
         }
     }
 
@@ -88,10 +119,13 @@ final class LiveVoiceCaptureService {
     }
 
     private func stopAudioGraph() {
+        let hadActiveGraph = audioEngine.isRunning || recognitionRequest != nil || recognitionTask != nil
         if audioEngine.isRunning {
             audioEngine.stop()
         }
-        audioEngine.inputNode.removeTap(onBus: 0)
+        if hadActiveGraph {
+            audioEngine.inputNode.removeTap(onBus: 0)
+        }
         recognitionRequest?.endAudio()
         recognitionRequest = nil
         recognitionTask?.cancel()

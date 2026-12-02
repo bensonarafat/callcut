@@ -29,6 +29,22 @@ public struct HeuristicLocalDirectorProvider: AIDirectorProvider {
             return words.firstIndex(where: { !request.project.deletedWordIds.contains($0.id) }) ?? 0
         }()
 
+        // Determine target timeframe (either timeline-selected range, or explicit timestamps in instruction)
+        let explicitOutputRange = extractExplicitTimeRange(from: lower, maxMs: request.compiledTimeline.totalOutputDurationMs)
+        let activeOutputRange = request.selectedOutputRangeMs ?? explicitOutputRange
+        let targetSourceRange: TimeRangeMs? = activeOutputRange.flatMap {
+            request.compiledTimeline.sourceRange(forOutputRange: $0)
+        }
+        let playheadFallbackRange: TimeRangeMs? = {
+            let maxMs = request.project.media.durationMs
+            guard maxMs > 0 else { return nil }
+            let outMs = request.playheadOutputMs ?? 0
+            let srcStart = request.compiledTimeline.sourceTimeMs(forOutputTimeMs: outMs) ?? min(outMs, max(0, maxMs - 500))
+            let srcEnd = min(maxMs, srcStart + 3000)
+            guard srcEnd > srcStart else { return nil }
+            return TimeRangeMs(startMs: srcStart, endMs: srcEnd)
+        }()
+
         // 1. Magic cleanup / filler / bad takes / tight pacing
         if lower.contains("clean") || lower.contains("filler") || lower.contains("bad take") || lower.contains("tighten") || lower.contains("pause") || lower.contains("polish") {
             let tightness: CleanupTightness = lower.contains("tight") ? .tight : (lower.contains("relax") ? .relaxed : .snappy)
@@ -36,42 +52,126 @@ public struct HeuristicLocalDirectorProvider: AIDirectorProvider {
             actions.append("ran Magic Cleanup (\(tightness.displayName))")
         }
 
-        // 2. Cut / delete sentence around playhead
-        if (lower.contains("cut") || lower.contains("delete") || lower.contains("skip")) && !lower.contains("bad take") && !words.isEmpty {
-            let sentenceRange = sentenceWordRange(around: anchorIndex, in: words, preferPrevious: lower.contains("last") || lower.contains("previous"))
-            ops.append(.deleteWordRange(
-                startWordId: words[sentenceRange.lowerBound].id,
-                endWordId: words[sentenceRange.upperBound].id,
-                reason: "Voice/text cut command"
+        // 2. Keep only / trim to selected timeframe
+        let wantsKeepOnly = lower.contains("keep only") || lower.contains("only keep") || lower.contains("trim to") || lower.contains("extract this") || lower.contains("isolate")
+        if wantsKeepOnly, let range = targetSourceRange {
+            ops.append(.trimToTimeRange(
+                startMs: range.startMs,
+                endMs: range.endMs,
+                reason: "Trimmed to selected timeframe"
             ))
-            actions.append("cut \(sentenceRange.count) words")
+            actions.append("kept only \(formatRange(activeOutputRange ?? range))")
         }
 
-        // 3. Zoom / punch-in around playhead or highlighted metric
-        if (lower.contains("zoom") || lower.contains("punch")) && !words.isEmpty {
+        // 3. Restore / uncut timeframe
+        if (lower.contains("restore") || lower.contains("uncut") || lower.contains("bring back")), let range = targetSourceRange {
+            ops.append(.restoreTimeRange(startMs: range.startMs, endMs: range.endMs))
+            actions.append("restored \(formatRange(activeOutputRange ?? range))")
+        }
+
+        // 4. Cut / remove / delete timeframe OR sentence around playhead
+        let wantsCut = (lower.contains("cut") || lower.contains("delete") || lower.contains("remove") || lower.contains("skip") || lower.contains("drop"))
+            && !lower.contains("bad take")
+            && !lower.contains("caption")
+            && !wantsKeepOnly
+        if wantsCut {
+            if let range = targetSourceRange {
+                ops.append(.cutTimeRange(
+                    startMs: range.startMs,
+                    endMs: range.endMs,
+                    reason: "Cut selected timeframe"
+                ))
+                actions.append("cut \(formatRange(activeOutputRange ?? range))")
+            } else if !words.isEmpty {
+                let sentenceRange = sentenceWordRange(around: anchorIndex, in: words, preferPrevious: lower.contains("last") || lower.contains("previous"))
+                ops.append(.deleteWordRange(
+                    startWordId: words[sentenceRange.lowerBound].id,
+                    endWordId: words[sentenceRange.upperBound].id,
+                    reason: "Voice/text cut command"
+                ))
+                actions.append("cut \(sentenceRange.count) words")
+            } else if let fallback = playheadFallbackRange {
+                ops.append(.cutTimeRange(
+                    startMs: fallback.startMs,
+                    endMs: fallback.endMs,
+                    reason: "Cut segment at playhead"
+                ))
+                actions.append("cut \(formatRange(fallback))")
+            }
+        }
+
+        // 5. Zoom / punch-in on selected timeframe, word range, or playhead
+        if lower.contains("zoom") || lower.contains("punch") || lower.contains("close up") || lower.contains("close-up") || lower.contains("focus") || lower.contains("emphas") || lower.contains("dramatic") {
             let scale = extractZoomScale(from: lower) ?? request.project.stylePreset.defaultZoomScale
-            let startIdx = max(0, anchorIndex)
-            let endIdx = min(words.count - 1, startIdx + 5)
-            ops.append(.addZoom(
-                startWordId: words[startIdx].id,
-                endWordId: words[endIdx].id,
-                scale: scale,
-                easing: .springSmooth
-            ))
-            actions.append("added \(Int((scale * 100).rounded()))% zoom")
+            let easing: ZoomEasing = lower.contains("snappy") ? .snappy : (lower.contains("ease") ? .easeInOut : .springSmooth)
+            if let range = targetSourceRange {
+                ops.append(.addTimeZoom(
+                    startMs: range.startMs,
+                    endMs: range.endMs,
+                    scale: scale,
+                    easing: easing
+                ))
+                actions.append("added \(Int((scale * 100).rounded()))% zoom on \(formatRange(activeOutputRange ?? range))")
+            } else if !words.isEmpty {
+                let startIdx = max(0, anchorIndex)
+                let endIdx = min(words.count - 1, startIdx + 5)
+                ops.append(.addZoom(
+                    startWordId: words[startIdx].id,
+                    endWordId: words[endIdx].id,
+                    scale: scale,
+                    easing: easing
+                ))
+                actions.append("added \(Int((scale * 100).rounded()))% zoom")
+            } else if let fallback = playheadFallbackRange {
+                ops.append(.addTimeZoom(
+                    startMs: fallback.startMs,
+                    endMs: fallback.endMs,
+                    scale: scale,
+                    easing: easing
+                ))
+                actions.append("added \(Int((scale * 100).rounded()))% zoom")
+            }
         }
 
-        // 4. Pop-up callout text
-        if (lower.contains("pop") || lower.contains("callout") || lower.contains("badge") || lower.contains("show text")) && !words.isEmpty {
-            let text = extractQuotedText(from: request.instruction) ?? detectStatToken(around: anchorIndex, in: words) ?? "Key Takeaway"
-            let targetIdx = max(0, min(words.count - 1, anchorIndex))
-            ops.append(.addCallout(
-                atWordId: words[targetIdx].id,
-                durationWords: 4,
-                text: text,
-                style: .statBadge
-            ))
-            actions.append("added callout '\(text)'")
+        // 6. Pop-up callout / text / title / badge on selected timeframe, word, or playhead
+        let wantsCallout = lower.contains("pop") || lower.contains("callout") || lower.contains("badge")
+            || lower.contains("show text") || lower.contains("add text") || lower.contains("title")
+            || lower.contains("overlay") || lower.contains("label")
+        if wantsCallout {
+            let text = extractQuotedText(from: request.instruction)
+                ?? extractUnquotedCalloutText(from: request.instruction)
+                ?? (words.isEmpty ? nil : detectStatToken(around: anchorIndex, in: words))
+                ?? "Key Takeaway"
+            let style: CalloutStyle = lower.contains("chapter") || lower.contains("title")
+                ? .chapterTitle
+                : (lower.contains("note") || lower.contains("subtle") ? .subtleNote : .statBadge)
+
+            if let range = targetSourceRange {
+                ops.append(.addTimeCallout(
+                    startMs: range.startMs,
+                    endMs: range.endMs,
+                    text: text,
+                    style: style
+                ))
+                actions.append("added callout '\(text)' on \(formatRange(activeOutputRange ?? range))")
+            } else if !words.isEmpty {
+                let targetIdx = max(0, min(words.count - 1, anchorIndex))
+                ops.append(.addCallout(
+                    atWordId: words[targetIdx].id,
+                    durationWords: 4,
+                    text: text,
+                    style: style
+                ))
+                actions.append("added callout '\(text)'")
+            } else if let fallback = playheadFallbackRange {
+                ops.append(.addTimeCallout(
+                    startMs: fallback.startMs,
+                    endMs: fallback.endMs,
+                    text: text,
+                    style: style
+                ))
+                actions.append("added callout '\(text)'")
+            }
         }
 
         // 5. Aspect ratio switches
@@ -117,7 +217,7 @@ public struct HeuristicLocalDirectorProvider: AIDirectorProvider {
         }
 
         let summary = actions.isEmpty
-            ? "No changes required"
+            ? "Local AI: try 'cut this', 'keep only', 'zoom 120%', 'pop up \"Text\"' — or add a cloud key in AI Settings"
             : actions.joined(separator: ", ").capitalizedPrefix()
         return TimelinePatch(summary: summary, operations: ops)
     }
@@ -178,6 +278,66 @@ public struct HeuristicLocalDirectorProvider: AIDirectorProvider {
             }
         }
         return nil
+    }
+
+    /// Parses explicit timestamps like "0:05 to 0:12", "00:04-00:10", or "5s to 12s" from text instructions.
+    private func extractExplicitTimeRange(from lower: String, maxMs: Int) -> TimeRangeMs? {
+        // Pattern 1: MM:SS (optional .d) to/- MM:SS (optional .d)
+        let colonPattern = #"(\d{1,2}):(\d{2})(?:\.(\d))?\s*(?:to|-|–|through|until)\s*(\d{1,2}):(\d{2})(?:\.(\d))?"#
+        if let regex = try? NSRegularExpression(pattern: colonPattern),
+           let match = regex.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)) {
+            func intAt(_ group: Int) -> Int? {
+                guard let r = Range(match.range(at: group), in: lower) else { return nil }
+                return Int(lower[r])
+            }
+            if let m1 = intAt(1), let s1 = intAt(2), let m2 = intAt(4), let s2 = intAt(5) {
+                let t1 = (m1 * 60 + s1) * 1000 + (intAt(3) ?? 0) * 100
+                let t2 = (m2 * 60 + s2) * 1000 + (intAt(6) ?? 0) * 100
+                let lo = max(0, min(maxMs, min(t1, t2)))
+                let hi = max(0, min(maxMs, max(t1, t2)))
+                if hi > lo { return TimeRangeMs(startMs: lo, endMs: hi) }
+            }
+        }
+        // Pattern 2: "5s to 12s" or "5 to 12 seconds"
+        let secPattern = #"(\d+(?:\.\d+)?)\s*(?:s|sec|secs|seconds?)?\s*(?:to|-|–)\s*(\d+(?:\.\d+)?)\s*(?:s|sec|secs|seconds?)"#
+        if let regex = try? NSRegularExpression(pattern: secPattern),
+           let match = regex.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)),
+           let r1 = Range(match.range(at: 1), in: lower),
+           let r2 = Range(match.range(at: 2), in: lower),
+           let v1 = Double(lower[r1]),
+           let v2 = Double(lower[r2]) {
+            let t1 = Int((v1 * 1000.0).rounded())
+            let t2 = Int((v2 * 1000.0).rounded())
+            let lo = max(0, min(maxMs, min(t1, t2)))
+            let hi = max(0, min(maxMs, max(t1, t2)))
+            if hi > lo { return TimeRangeMs(startMs: lo, endMs: hi) }
+        }
+        return nil
+    }
+
+    private func extractUnquotedCalloutText(from text: String) -> String? {
+        let triggers = ["add text ", "show text ", "pop up ", "callout ", "title ", "label "]
+        let lower = text.lowercased()
+        for trigger in triggers {
+            if let range = lower.range(of: trigger) {
+                let startOffset = lower.distance(from: lower.startIndex, to: range.upperBound)
+                let startIdx = text.index(text.startIndex, offsetBy: startOffset)
+                let remainder = String(text[startIdx...])
+                    .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'.,")))
+                if !remainder.isEmpty && remainder.count <= 48 {
+                    return remainder
+                }
+            }
+        }
+        return nil
+    }
+
+    private func formatRange(_ range: TimeRangeMs) -> String {
+        func fmt(_ ms: Int) -> String {
+            let s = max(0, ms) / 1000
+            return String(format: "%02d:%02d", s / 60, s % 60)
+        }
+        return "\(fmt(range.startMs))–\(fmt(range.endMs))"
     }
 }
 

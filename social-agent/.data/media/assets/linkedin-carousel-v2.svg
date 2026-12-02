@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="800" viewBox="0 0 800 800">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0E131E"/>
+      <stop offset="100%" stop-color="#141926"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="42%" r="52%">
+      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#60A5FA" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="800" height="800" fill="url(#bg)"/>
+  <rect width="800" height="800" fill="url(#glow)"/>
+  <g opacity="0.12" stroke="#FFFFFF" stroke-width="1">
+    <line x1="0" y1="200" x2="800" y2="200"/>
+    <line x1="0" y1="400" x2="800" y2="400"/>
+    <line x1="0" y1="600" x2="800" y2="600"/>
+    <line x1="200" y1="0" x2="200" y2="800"/>
+    <line x1="400" y1="0" x2="400" y2="800"/>
+    <line x1="600" y1="0" x2="600" y2="800"/>
+  </g>
+  <rect x="44" y="44" width="180" height="44" rx="22" fill="rgba(12,14,16,0.82)" stroke="#60A5FA" stroke-width="2"/>
+  <text x="134" y="72" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, monospace" font-size="20" font-weight="700" fill="#60A5FA">LINKEDIN</text>
+  <g transform="translate(110 210)">
+          <rect x="0" y="0" width="580" height="360" rx="28" fill="#12151B" stroke="#60A5FA" stroke-width="3"/>
+          <rect x="38" y="42" width="220" height="22" rx="11" fill="#60A5FA"/>
+          <rect x="38" y="92" width="490" height="18" rx="9" fill="#CBD5E1" opacity="0.85"/>
+          <rect x="38" y="128" width="420" height="18" rx="9" fill="#94A3B8" opacity="0.65"/>
+          <rect x="38" y="210" width="150" height="96" rx="16" fill="#1D222C" stroke="#60A5FA" stroke-width="2"/>
+          <rect x="212" y="210" width="150" height="96" rx="16" fill="#1D222C" stroke="#22D3EE" stroke-width="2"/>
+          <rect x="386" y="210" width="150" height="96" rx="16" fill="#1D222C" stroke="#A78BFA" stroke-width="2"/>
+        </g>
+  <text x="48" y="698" font-family="system-ui, -apple-system, sans-serif" font-size="38" font-weight="800" fill="#F8FAFC">Why v2 Drops 34g Off Your 10K</text>
+  <text x="48" y="742" font-family="system-ui, -apple-system, sans-serif" font-size="22" font-weight="500" fill="#94A3B8">Kinetix Engineering Breakdown · 4-Slide Carousel</text>
+</svg>

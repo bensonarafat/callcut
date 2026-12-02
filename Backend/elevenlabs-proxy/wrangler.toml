@@ -1,0 +1,29 @@
+name = "callcut-elevenlabs-proxy"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+ELEVENLABS_BASE_URL = "https://api.elevenlabs.io"
+STARTER_FREE_CREDITS = "20"
+DAILY_FREE_SPEND_CAP_CREDITS = "5000"
+MODEL_SEEDANCE_2_0_FREE = "bytedance-seedance-v2-fast"
+MODEL_SEEDANCE_2_5_FREE = "bytedance-seedance-v2.5"
+MODEL_SEEDANCE_2_5_PRO = "bytedance-seedance-v2.5"
+
+# Bind your Cloudflare D1 database:
+#   wrangler d1 create callcut-credits
+#   wrangler d1 execute callcut-credits --file=./schema.sql
+[[d1_databases]]
+binding = "DB"
+database_name = "callcut-credits"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+# Bind your Cloudflare R2 bucket for 24h temporary reference uploads:
+#   wrangler r2 bucket create callcut-temp-refs
+[[r2_buckets]]
+binding = "REFS_BUCKET"
+bucket_name = "callcut-temp-refs"
+
+# Hourly cleanup of temporary reference images older than 24 hours.
+[triggers]
+crons = ["0 * * * *"]

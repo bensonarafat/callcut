@@ -9,7 +9,7 @@ public enum CallcutTheme {
     public static let surfaceElevated = Color(red: 0.132, green: 0.140, blue: 0.155)
     public static let borderSubtle = Color.white.opacity(0.08)
 
-    public static let accentPrimary = Color(red: 0.16, green: 0.80, blue: 0.88)
+    public static let accentPrimary = Color(red: 0.682, green: 0.859, blue: 0.286) // #AEDB49
     public static let accentVoice = Color(red: 0.98, green: 0.36, blue: 0.44)
     public static let accentZoom = Color(red: 0.64, green: 0.50, blue: 1.0)
     public static let accentCallout = Color(red: 0.99, green: 0.78, blue: 0.28)

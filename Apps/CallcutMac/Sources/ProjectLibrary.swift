@@ -119,6 +119,15 @@ final class ProjectLibrary {
         reload()
     }
 
+    func rename(_ entry: LibraryProject, to newName: String) throws {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var project = try ProjectStorage.load(from: entry.bundleURL)
+        project.name = trimmed
+        try ProjectStorage.save(project, to: entry.bundleURL)
+        reload()
+    }
+
     func revealInFinder(_ entry: LibraryProject? = nil) {
         if let entry {
             NSWorkspace.shared.activateFileViewerSelecting([entry.bundleURL])
